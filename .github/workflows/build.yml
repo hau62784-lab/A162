@@ -1,0 +1,179 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main, master, 'feature/**', 'fix/**']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+# Keep only the newest run for each branch; rapid source commits must not
+# queue several expensive macOS/Xcode builds for intermediate revisions.
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Use macOS 15 Intel to avoid the reported macOS ARM64 hosted-runner capacity issue.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify available Xcode and iOS SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      # Intel Homebrew no longer publishes current bottles. Use official,
+      # checksum-pinned prebuilt tools instead of compiling Swift on every run.
+      - name: Install prebuilt tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="$RUNNER_TEMP/autopick-ci-tools"
+          mkdir -p "$TOOLS_DIR"
+          curl --fail --location --retry 2 --connect-timeout 15 --max-time 90 \
+            -o "$TOOLS_DIR/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $TOOLS_DIR/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$TOOLS_DIR/xcodegen.zip" -d "$TOOLS_DIR"
+          PREFIX="$TOOLS_DIR/xcodegen"
+          test -x "$PREFIX/bin/xcodegen"
+          test -d "$PREFIX/share/xcodegen/SettingPresets"
+          curl --fail --location --retry 2 --connect-timeout 15 --max-time 90 \
+            -o "$PREFIX/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $PREFIX/bin/ldid" | shasum -a 256 -c -
+          chmod +x "$PREFIX/bin/ldid"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          export PATH="$PREFIX/bin:$PATH"
+          xcodegen --version
+          file "$PREFIX/bin/ldid"
+          otool -L "$PREFIX/bin/ldid"
+          command -v php || { echo "::error::PHP missing from hosted runner"; exit 1; }
+          php --version
+
+      - name: Verify source files
+        run: |
+          test -f Sources/Info.plist || (echo "❌ Info.plist MISSING" && exit 1)
+          for f in main AppDelegate TestViewController FridaController APFPrefs APFFilter APFMenu APFLogManager APFLogViewerController APFMainTabController APFOperationMonitor APFOperationMonitorViewController APFJSONEditorKit APFJSONModifierController APFRequestHookController APFBlockedURLController APFWebSocketClient; do
+            test -f "Sources/$f.m" || (echo "❌ $f.m MISSING" && exit 1)
+          done
+          echo "✅ Files OK"
+
+      - name: Clean old project
+        run: |
+          rm -rf FridaTest.xcodeproj build
+
+      - name: Download frida-core devkit
+        env:
+          FRIDA_VER: "16.7.19"
+        run: |
+          set -euo pipefail
+          mkdir -p frida-core
+          URL="https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-core-devkit-${FRIDA_VER}-ios-arm64.tar.xz"
+          curl --retry 3 --retry-all-errors -L -f -o /tmp/frida.tar.xz "$URL"
+          echo "Using pinned Frida Core devkit ${FRIDA_VER}"
+          tar xf /tmp/frida.tar.xz -C frida-core
+          test -f frida-core/libfrida-core.a || exit 1
+          PINNED_FRIDA_VERSION="$FRIDA_VER"
+          test "$PINNED_FRIDA_VERSION" = "16.7.19"
+
+      - name: Bundle & Validate JS Syntax
+        run: |
+          tr -d '\r' < frida-agent.js > Sources/frida-agent-bundle.js
+          cmp -s frida-agent.js Sources/frida-agent-bundle.js
+          node --check frida-agent.js
+          node --check Sources/frida-agent-bundle.js
+          node --test --test-concurrency=1 tests/*.test.js
+          cmp -s frida-agent.js Sources/frida-agent-bundle.js
+          php -l server/receive-orders.php
+          plutil -lint Sources/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Sources/Info.plist | grep -Fx "6.6.12"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Sources/Info.plist | grep -Fx "162"
+          cc -O1 -Wall -Wextra -o /tmp/gunzip_test tests/native/gunzip_logic_test.c -lz && /tmp/gunzip_test
+          echo "✅ JS syntax, native/source and endpoint regression tests passed"
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          PBX="FridaTest.xcodeproj/project.pbxproj"
+          sed -i '' -E 's/objectVersion = [0-9]+;/objectVersion = 60;/g' "$PBX"
+
+      - name: Build app
+        run: |
+          set -o pipefail
+          # Keep the build log outside DerivedData: xcodebuild clean/build owns `build/`.
+          LOG_DIR="build-logs"
+          mkdir -p "$LOG_DIR"
+          xcodebuild \
+            -project FridaTest.xcodeproj \
+            -scheme FridaTestApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -resultBundlePath build/AutoPick-Build162.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            clean build 2>&1 | tee "$LOG_DIR/xcodebuild.log"
+
+      - name: Upload Xcode diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoPick-Pro-v6.6.12-build162-xcode-diagnostics
+          path: |
+            build-logs/xcodebuild.log
+            build/AutoPick-Build162.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Verify .app bundle
+        run: |
+          APP="build/Build/Products/Release-iphoneos/FridaTestApp.app"
+          test -f "$APP/Info.plist" || exit 1
+          test -f "$APP/frida-agent-bundle.js" || exit 1
+          echo "✅ Bundle Verified"
+
+      - name: Package + Sign IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/FridaTestApp.app"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ldid -Sentitlements.plist Payload/FridaTestApp.app/FridaTestApp
+          zip -qr AutoPick-Pro-v6.6.12-build162.ipa Payload
+          unzip -t AutoPick-Pro-v6.6.12-build162.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoPick-Pro-v6.6.12-build162-ipa
+          path: AutoPick-Pro-v6.6.12-build162.ipa
+          retention-days: 30
+
+      - name: Package full repository source ZIP
+        run: |
+          set -euo pipefail
+          ARCHIVE="AutoPick-Pro-v6.6.12-build162-source.zip"
+          rm -f "$ARCHIVE"
+          # Export every tracked repository file (sources, tests, scripts, workflows and docs).
+          # git archive excludes the .git database and transient CI build products.
+          git archive --format=zip --prefix=AutoPick-Pro-v6.6.12-build162/ HEAD -o "$ARCHIVE"
+          unzip -t "$ARCHIVE"
+          unzip -Z1 "$ARCHIVE" | grep -q '/Sources/'
+          unzip -Z1 "$ARCHIVE" | grep -q '/tests/'
+          unzip -Z1 "$ARCHIVE" | grep -q '/.github/workflows/build.yml'
+
+      - name: Upload source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoPick-Pro-v6.6.12-build162-source
+          path: AutoPick-Pro-v6.6.12-build162-source.zip
+          retention-days: 30

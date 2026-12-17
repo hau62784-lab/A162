@@ -1,0 +1,124 @@
+# Manual backup build; GitHub Actions remains unchanged.
+workflows:
+  build-ipa:
+    name: AutoPick Pro Build 162 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "26.4"
+      node: "22"
+    scripts:
+      - name: Verify available Xcode and iOS SDK
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Install Apple Silicon build tools
+        script: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v ldid >/dev/null || brew install ldid-procursus
+          command -v php >/dev/null || brew install php
+          xcodegen --version
+          command -v ldid
+          php --version
+          node --version
+      - name: Verify source files
+        script: |
+          set -euo pipefail
+          test -f Sources/Info.plist || (echo "❌ Info.plist MISSING" && exit 1)
+          for f in main AppDelegate TestViewController FridaController APFPrefs APFFilter APFMenu APFLogManager APFLogViewerController APFMainTabController APFOperationMonitor APFOperationMonitorViewController APFJSONEditorKit APFJSONModifierController APFRequestHookController APFBlockedURLController APFWebSocketClient; do
+            test -f "Sources/$f.m" || (echo "❌ $f.m MISSING" && exit 1)
+          done
+          echo "✅ Files OK"
+      - name: Clean old project
+        script: |
+          set -euo pipefail
+          rm -rf FridaTest.xcodeproj build
+      - name: Download frida-core devkit
+        script: |
+          export FRIDA_VER=16.7.19
+          set -euo pipefail
+          mkdir -p frida-core
+          URL="https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-core-devkit-${FRIDA_VER}-ios-arm64.tar.xz"
+          curl --retry 3 --retry-all-errors -L -f -o /tmp/frida.tar.xz "$URL"
+          echo "Using pinned Frida Core devkit ${FRIDA_VER}"
+          tar xf /tmp/frida.tar.xz -C frida-core
+          test -f frida-core/libfrida-core.a || exit 1
+          PINNED_FRIDA_VERSION="$FRIDA_VER"
+          test "$PINNED_FRIDA_VERSION" = "16.7.19"
+      - name: Bundle & Validate JS Syntax
+        script: |
+          set -euo pipefail
+          tr -d '\r' < frida-agent.js > Sources/frida-agent-bundle.js
+          cmp -s frida-agent.js Sources/frida-agent-bundle.js
+          node --check frida-agent.js
+          node --check Sources/frida-agent-bundle.js
+          node --test --test-concurrency=1 tests/*.test.js
+          cmp -s frida-agent.js Sources/frida-agent-bundle.js
+          php -l server/receive-orders.php
+          plutil -lint Sources/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Sources/Info.plist | grep -Fx "6.6.12"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Sources/Info.plist | grep -Fx "162"
+          cc -O1 -Wall -Wextra -o /tmp/gunzip_test tests/native/gunzip_logic_test.c -lz && /tmp/gunzip_test
+          echo "✅ JS syntax, native/source and endpoint regression tests passed"
+      - name: Generate Xcode project
+        script: |
+          set -euo pipefail
+          xcodegen generate
+          PBX="FridaTest.xcodeproj/project.pbxproj"
+          sed -i '' -E 's/objectVersion = [0-9]+;/objectVersion = 60;/g' "$PBX"
+      - name: Build app
+        script: |
+          set -euo pipefail
+          set -o pipefail
+          # Keep the build log outside DerivedData: xcodebuild clean/build owns `build/`.
+          LOG_DIR="build-logs"
+          mkdir -p "$LOG_DIR"
+          xcodebuild \
+            -project FridaTest.xcodeproj \
+            -scheme FridaTestApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -resultBundlePath build/AutoPick-Build162.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            clean build 2>&1 | tee "$LOG_DIR/xcodebuild.log"
+      - name: Verify .app bundle
+        script: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/FridaTestApp.app"
+          test -f "$APP/Info.plist" || exit 1
+          test -f "$APP/frida-agent-bundle.js" || exit 1
+          echo "✅ Bundle Verified"
+      - name: Package + Sign IPA
+        script: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/FridaTestApp.app"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ldid -Sentitlements.plist Payload/FridaTestApp.app/FridaTestApp
+          zip -qr AutoPick-Pro-v6.6.12-build162.ipa Payload
+          unzip -t AutoPick-Pro-v6.6.12-build162.ipa
+      - name: Package full repository source ZIP
+        script: |
+          set -euo pipefail
+          ARCHIVE="AutoPick-Pro-v6.6.12-build162-source.zip"
+          rm -f "$ARCHIVE"
+          # Export every tracked repository file (sources, tests, scripts, workflows and docs).
+          # git archive excludes the .git database and transient CI build products.
+          git archive --format=zip --prefix=AutoPick-Pro-v6.6.12-build162/ HEAD -o "$ARCHIVE"
+          unzip -t "$ARCHIVE"
+          unzip -Z1 "$ARCHIVE" | grep '/Sources/' >/dev/null
+          unzip -Z1 "$ARCHIVE" | grep '/tests/' >/dev/null
+          unzip -Z1 "$ARCHIVE" | grep '/.github/workflows/build.yml' >/dev/null
+    artifacts:
+      - AutoPick-Pro-v6.6.12-build162.ipa
+      - AutoPick-Pro-v6.6.12-build162-source.zip
+      - build-logs/xcodebuild.log
+      - build/AutoPick-Build162.xcresult

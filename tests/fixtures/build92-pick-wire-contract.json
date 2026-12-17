@@ -1,0 +1,5 @@
+{
+  "pick": "https://gpartner.deliverynow.vn/api/v6/free-pick/pick",
+  "mpick": "https://gpartner.deliverynow.vn/api/v6/free-pick/mpick",
+  "refreshRequestHeadersSha256": "19bbacdbe08b80b4427b756e3af3c43102c5ec35dbb1e3d785472a01a4bd08bb"
+}
