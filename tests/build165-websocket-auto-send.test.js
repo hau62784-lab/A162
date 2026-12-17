@@ -33,7 +33,10 @@ test('Build 165: manual ID input row removed; receive-mode remains visible but d
 test('Build 165: matching an order immediately sends its delivery IDs over WebSocket without delay',()=>{
   const matchBranch=host.slice(host.indexOf('} else if ([type isEqualToString:@"match"]) {'));
   assert.ok(matchBranch.length>0);
-  assert.match(matchBranch,/NSMutableArray \*ids = \[NSMutableArray array\];[\s\S]{0,500}if \(self\.wsAutoSendSwitch\.isOn && ids\.count\) \{[\s\S]{0,200}parseOrderIDsFromText:\[ids componentsJoinedByString:@","\][\s\S]{0,120}\[self sendMatchedOrderIDsOverWebSocket:relayIDs\];/);
+  assert.match(matchBranch,/NSMutableArray \*ids = \[NSMutableArray array\];[\s\S]{0,1200}if \(self\.wsAutoSendSwitch\.isOn && ids\.count\) \{[\s\S]{0,200}parseOrderIDsFromText:\[ids componentsJoinedByString:@","\][\s\S]{0,120}\[self sendMatchedOrderIDsOverWebSocket:relayIDs\];/);
+  assert.match(matchBranch,/\[source isEqualToString:@"single"\][\s\S]{0,200}__singleMatchRows/,'Single relay must use the whole batch rows');
+  assert.match(matchBranch,/row\)\[@"orderId"\]/,'Single batch member IDs come from row.orderId');
+  assert.match(matchBranch,/if \(!ids\.count\) \{[\s\S]{0,200}delivery_order_id/,'Non-single matches still use delivery_order_id');
   assert.match(host,/- \(void\)sendMatchedOrderIDsOverWebSocket:\(NSArray<NSNumber \*> \*\)orderIDs \{[\s\S]{0,900}\[self\.wsClient sendOrderIDs:orderIDs\]/);
   const autoSend=host.slice(host.indexOf('- (void)sendMatchedOrderIDsOverWebSocket:'), host.indexOf('- (void)wsReceiveModeChanged'));
   assert.ok(autoSend.length>0);

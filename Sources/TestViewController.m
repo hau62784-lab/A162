@@ -881,9 +881,17 @@ static BOOL APFIsWebSocketPickPayload(NSDictionary *payload) {
         NSString *source = [p[@"source"] isKindOfClass:[NSString class]] ? p[@"source"] : @"single";
         NSString *sourceTitle = [source isEqualToString:@"smart_cluster"] ? @"SMART CLUSTER" : ([source isEqualToString:@"server_group"] ? @"SERVER GROUP" : @"SINGLE");
         NSMutableArray *ids = [NSMutableArray array];
-        for (NSDictionary *d in deliveries) {
-            id oid = d[@"delivery_order_id"];
+        // Single mode can auto-pick a whole batch; relay every member ID, not just the top order.
+        NSArray *singleRows = ([source isEqualToString:@"single"] && [order[@"__singleMatchRows"] isKindOfClass:NSArray.class]) ? order[@"__singleMatchRows"] : @[];
+        for (id row in singleRows) {
+            id oid = [row isKindOfClass:NSDictionary.class] ? ((NSDictionary *)row)[@"orderId"] : nil;
             if (oid && ![oid isEqual:[NSNull null]]) [ids addObject:[oid description]];
+        }
+        if (!ids.count) {
+            for (NSDictionary *d in deliveries) {
+                id oid = d[@"delivery_order_id"];
+                if (oid && ![oid isEqual:[NSNull null]]) [ids addObject:[oid description]];
+            }
         }
         if (self.wsAutoSendSwitch.isOn && ids.count) {
             NSArray<NSNumber *> *relayIDs = [APFWebSocketClient parseOrderIDsFromText:[ids componentsJoinedByString:@","]];
@@ -902,7 +910,7 @@ static BOOL APFIsWebSocketPickPayload(NSDictionary *payload) {
         NSString *money = [fmt stringFromNumber:@(earnings)] ?: [NSString stringWithFormat:@"%ld",(long)earnings];
         NSString *km = [NSString stringWithFormat:@"%.2f km",(double)distance/1000.0];
         [self appendLocalLog:[NSString stringWithFormat:@"🎯 %@ · %lu đơn · %@đ · %@ · IDs: %@",
-            sourceTitle, (unsigned long)deliveries.count, money, km, ids.count ? [ids componentsJoinedByString:@","] : @"?"]];
+            sourceTitle, (unsigned long)ids.count, money, km, ids.count ? [ids componentsJoinedByString:@","] : @"?"]];
     } else if ([type isEqualToString:@"pick_batch_summary"]) {
         NSInteger success = [p[@"successCount"] integerValue];
         NSInteger failed = [p[@"failureCount"] integerValue];
