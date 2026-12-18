@@ -5777,13 +5777,15 @@ function resolveAssignmentAction(assignmentId, action, retries, actionOptions) {
         sendEvent('pick_failed', payload);
     }
     var item = STATE.pendingAssignments[key];
-    if (!item) { var missingReason = 'Assignment không còn trong bộ nhớ phiên hiện tại.'; reportAssignmentFailure(missingReason); sendLog('⚠️ Assignment đã hết hạn hoặc không còn trong bộ nhớ: ' + assignmentId); return; }
-    failureContextItem = item;
+    // Closing the Assignment popup is not a PICK attempt. After reattach the
+    // in-memory assignment may already be gone; skip must stay silent.
     if (action === 'skip') {
-        memDelete('pendingAssignments', key);
+        if (item) memDelete('pendingAssignments', key);
         sendLog('⏭ Bỏ qua assignment ' + assignmentId);
         return;
     }
+    if (!item) { var missingReason = 'Assignment không còn trong bộ nhớ phiên hiện tại.'; reportAssignmentFailure(missingReason); sendLog('⚠️ Assignment đã hết hạn hoặc không còn trong bộ nhớ: ' + assignmentId); return; }
+    failureContextItem = item;
     var ids = Array.isArray(item.orderIds) ? item.orderIds : [];
     if (item.incompleteGroup || ids.length === 0) {
         reportAssignmentFailure('Dữ liệu assignment thiếu delivery_order_id; chưa gửi lệnh pick.');

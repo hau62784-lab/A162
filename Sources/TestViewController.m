@@ -1142,6 +1142,12 @@ static BOOL APFIsWebSocketPickPayload(NSDictionary *payload) {
     self.wsPendingConfirmBatches = [NSMutableArray array];
     self.wsClient = [[APFWebSocketClient alloc] init];
     __weak typeof(self) ws = self;
+    [APFMenu setWebSocketAutoSendEnabled:NO];
+    [APFMenu setWebSocketOrderSender:^BOOL(NSArray<NSNumber *> *orderIDs) {
+        __strong typeof(ws) strongSelf = ws;
+        if (!strongSelf) return NO;
+        return [strongSelf sendWebSocketOrderIDs:orderIDs context:@"Assignment"];
+    }];
     self.wsClient.statusHandler = ^(NSString *status, BOOL connected, NSString *detail) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(ws) self = ws;
@@ -1202,6 +1208,7 @@ static BOOL APFIsWebSocketPickPayload(NSDictionary *payload) {
     self.wsReceiveModeLabel.hidden = NO;
     self.wsReceiveModeControl.hidden = NO;
     self.wsReceiveModeControl.enabled = !on;
+    [APFMenu setWebSocketAutoSendEnabled:on];
     self.wsReceiveModeLabel.text = on ? @"Chế độ nhận ID (tạm dừng)" : @"Chế độ nhận ID";
     if (on) [self.wsPendingConfirmBatches removeAllObjects];
     self.wsLastEventLabel.text = on ? @"Tự động gửi ID: BẬT · tạm dừng nhận ID." : @"Tự động gửi ID: TẮT · nhận ID theo chế độ đã chọn.";
@@ -1209,20 +1216,26 @@ static BOOL APFIsWebSocketPickPayload(NSDictionary *payload) {
 }
 
 - (void)sendMatchedOrderIDsOverWebSocket:(NSArray<NSNumber *> *)orderIDs {
-    if (!orderIDs.count) return;
+    [self sendWebSocketOrderIDs:orderIDs context:@"Khớp đơn"];
+}
+
+- (BOOL)sendWebSocketOrderIDs:(NSArray<NSNumber *> *)orderIDs context:(NSString *)context {
+    if (!orderIDs.count) return NO;
+    NSString *action = context.length ? context : @"Khớp đơn";
     if (!self.wsClient.isConnected) {
         [self.wsClient ensureConnected];
-        self.wsLastEventLabel.text = [NSString stringWithFormat:@"Khớp đơn nhưng WebSocket chưa kết nối; chưa gửi %lu ID.", (unsigned long)orderIDs.count];
-        [self appendLocalLog:[NSString stringWithFormat:@"[WS] Khớp đơn nhưng WebSocket chưa kết nối; chưa gửi %lu ID.", (unsigned long)orderIDs.count]];
-        return;
+        self.wsLastEventLabel.text = [NSString stringWithFormat:@"%@ nhưng WebSocket chưa kết nối; chưa gửi %lu ID.", action, (unsigned long)orderIDs.count];
+        [self appendLocalLog:[NSString stringWithFormat:@"[WS] %@ nhưng WebSocket chưa kết nối; chưa gửi %lu ID.", action, (unsigned long)orderIDs.count]];
+        return NO;
     }
     if ([self.wsClient sendOrderIDs:orderIDs]) {
-        self.wsLastEventLabel.text = [NSString stringWithFormat:@"Khớp đơn · đã gửi ngay %lu ID qua WebSocket.", (unsigned long)orderIDs.count];
-        [self appendLocalLog:[NSString stringWithFormat:@"[WS] Khớp đơn · đã gửi ngay %lu ID qua WebSocket.", (unsigned long)orderIDs.count]];
-    } else {
-        self.wsLastEventLabel.text = @"Khớp đơn nhưng không thể gửi ID qua WebSocket.";
-        [self appendLocalLog:@"[WS] Khớp đơn nhưng không thể gửi ID qua WebSocket."];
+        self.wsLastEventLabel.text = [NSString stringWithFormat:@"%@ · đã gửi ngay %lu ID qua WebSocket.", action, (unsigned long)orderIDs.count];
+        [self appendLocalLog:[NSString stringWithFormat:@"[WS] %@ · đã gửi ngay %lu ID qua WebSocket.", action, (unsigned long)orderIDs.count]];
+        return YES;
     }
+    self.wsLastEventLabel.text = [NSString stringWithFormat:@"%@ nhưng không thể gửi ID qua WebSocket.", action];
+    [self appendLocalLog:[NSString stringWithFormat:@"[WS] %@ nhưng không thể gửi ID qua WebSocket.", action]];
+    return NO;
 }
 
 - (void)wsReceiveModeChanged {

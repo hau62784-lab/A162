@@ -48,4 +48,8 @@
 + (void)showModePickTestValidationError:(NSString *)reason;
 + (void)showModeLivePickTestConfirmation:(NSDictionary *)preview decisionHandler:(void (^)(BOOL confirmed, NSString *mode, NSString *token))handler;
 + (void)showAssignmentPrompt:(NSDictionary *)assignment decisionHandler:(void (^)(NSString *action, NSString *assignmentId, NSArray<NSNumber *> *orderIDs))handler;
++ (void)setWebSocketAutoSendEnabled:(BOOL)enabled;
++ (BOOL)webSocketAutoSendEnabled;
++ (void)setWebSocketOrderSender:(BOOL (^)(NSArray<NSNumber *> *orderIDs))sender;
++ (BOOL)sendOrderIDsOverWebSocket:(NSArray<NSNumber *> *)orderIDs;
 @end

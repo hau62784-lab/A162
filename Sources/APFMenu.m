@@ -297,6 +297,8 @@ static NSString *APFAssignmentMemberText(NSDictionary *m) {
 @property(nonatomic,strong) NSMutableArray<UIButton *> *checks;
 @property(nonatomic,strong) UIButton *allCheck;
 @property(nonatomic,strong) UIButton *pick;
+@property(nonatomic,strong) UIButton *sendID;
+@property(nonatomic,strong) UILabel *wsFeedback;
 @property(nonatomic,strong) UILabel *summary;
 @property(nonatomic,assign) BOOL allowed;
 @property(nonatomic,copy) void (^decision)(NSString *,NSString *,NSArray<NSNumber *> *);
@@ -340,6 +342,18 @@ static NSString *APFAssignmentMemberText(NSDictionary *m) {
     [close.heightAnchor constraintEqualToConstant:44].active=YES;
     [headerRow addArrangedSubview:close];
     [main addArrangedSubview:headerRow];
+    self.sendID=[self control:@"Gửi ID" action:@selector(sendSelectedIDs)];
+    self.sendID.accessibilityLabel=@"Gửi ID đã chọn qua WebSocket";
+    self.sendID.accessibilityIdentifier=@"APFAssignmentSendIDButton";
+    self.sendID.backgroundColor=UIColor.systemTealColor;
+    [self.sendID setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.sendID.layer.cornerRadius=10;
+    self.sendID.hidden=![APFMenu webSocketAutoSendEnabled];
+    [main addArrangedSubview:self.sendID];
+    self.wsFeedback=[self label:(self.sendID.hidden?@"":@"Tick chọn từng đơn bên dưới để chọn ID cần gửi.") size:12 bold:NO];
+    self.wsFeedback.textColor=UIColor.secondaryLabelColor;
+    self.wsFeedback.hidden=self.sendID.hidden;
+    [main addArrangedSubview:self.wsFeedback];
     UILabel *identity=[self label:[NSString stringWithFormat:@"Assignment #%@ · %lu đơn",self.assignment[@"assignmentId"]?:@"?",(unsigned long)self.ids.count] size:12 bold:NO];
     identity.textColor=UIColor.secondaryLabelColor;[main addArrangedSubview:identity];
     if(self.ids.count>1){
@@ -379,6 +393,16 @@ static NSString *APFAssignmentMemberText(NSDictionary *m) {
     self.pick=[self control:@"" action:@selector(pickSelected)];self.pick.backgroundColor=UIColor.systemBlueColor;[self.pick setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];self.pick.layer.cornerRadius=10;[main addArrangedSubview:self.pick];
     [self updateSelection];
 }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    BOOL autoSend=[APFMenu webSocketAutoSendEnabled];
+    self.sendID.hidden=!autoSend;
+    self.wsFeedback.hidden=!autoSend;
+    if(!autoSend){
+        self.sendID.enabled=NO;
+        self.wsFeedback.text=@"";
+    }
+}
 - (void)updateSelection {
     BOOL all=self.ids.count>0&&self.selected.count==self.ids.count;
     APFApplyCompactCheck(self.allCheck,all?1:(self.selected.count?2:0),self.ids.count>0,@"Chọn tất cả đơn hàng");
@@ -389,6 +413,12 @@ static NSString *APFAssignmentMemberText(NSDictionary *m) {
     }
     self.summary.text=[NSString stringWithFormat:@"Đã chọn %lu đơn\n%@ %@ · COD %@%@",(unsigned long)self.selected.count,self.ids.count>1?@"Tiền công riêng":@"Tiền công",APFKnownCurrency(priceKnown?@(price):nil),APFKnownCurrency(codKnown?@(cod):nil),!self.allowed?@"\nDữ liệu/request chưa đủ.":(!all&&self.selected.count?@"\nChỉ gửi đơn đã chọn; kết quả do server xác nhận.":@"")];
     [self.pick setTitle:[NSString stringWithFormat:@"PICK %lu ĐƠN · BATCH",(unsigned long)self.selected.count] forState:UIControlStateNormal];self.pick.enabled=self.allowed&&self.selected.count>0;self.pick.alpha=self.pick.enabled?1:.45;
+    BOOL autoSend=[APFMenu webSocketAutoSendEnabled];
+    self.sendID.hidden=!autoSend;
+    self.wsFeedback.hidden=!autoSend;
+    [self.sendID setTitle:[NSString stringWithFormat:@"Gửi ID (%lu)",(unsigned long)self.selected.count] forState:UIControlStateNormal];
+    self.sendID.enabled=autoSend&&self.selected.count>0;
+    self.sendID.alpha=self.sendID.enabled?1:.45;
 }
 - (void)toggleAll {if(self.selected.count==self.ids.count)[self.selected removeAllObjects];else [self.selected addObjectsFromArray:self.ids];[self updateSelection];}
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {return APFCardTapAcceptsTouch(recognizer,touch);}
@@ -402,6 +432,18 @@ static NSString *APFAssignmentMemberText(NSDictionary *m) {
     [self dismissViewControllerAnimated:YES completion:^{[APFMenu resumeInAppNotifications];}];
 }
 - (void)pickSelected {if(self.pick.enabled)[self finish:@"batch"];}
+- (void)sendSelectedIDs {
+    if(![APFMenu webSocketAutoSendEnabled])return;
+    NSMutableArray *ids=[NSMutableArray array];
+    for(NSNumber *oid in self.ids)if([self.selected containsObject:oid])[ids addObject:oid];
+    if(!ids.count)return;
+    BOOL sent=[APFMenu sendOrderIDsOverWebSocket:ids];
+    self.wsFeedback.text=sent
+        ?[NSString stringWithFormat:@"Đã gửi %lu ID qua WebSocket.",(unsigned long)ids.count]
+        :[NSString stringWithFormat:@"Chưa gửi được %lu ID: WebSocket chưa kết nối.",(unsigned long)ids.count];
+    self.wsFeedback.textColor=sent?UIColor.systemGreenColor:UIColor.systemOrangeColor;
+    self.wsFeedback.hidden=NO;
+}
 - (void)skip {[self finish:@"skip"];}
 @end
 
@@ -702,7 +744,27 @@ static void APFUpdatePersistentPickReservations(NSArray<NSNumber *> *orderIDs, N
 }
 
 
+static BOOL APFWebSocketAutoSendEnabled = NO;
+static BOOL (^APFWebSocketOrderSender)(NSArray<NSNumber *> *) = nil;
+
 @implementation APFMenu
+
++ (void)setWebSocketAutoSendEnabled:(BOOL)enabled {
+    APFWebSocketAutoSendEnabled = enabled;
+}
+
++ (BOOL)webSocketAutoSendEnabled {
+    return APFWebSocketAutoSendEnabled;
+}
+
++ (void)setWebSocketOrderSender:(BOOL (^)(NSArray<NSNumber *> *orderIDs))sender {
+    APFWebSocketOrderSender = [sender copy];
+}
+
++ (BOOL)sendOrderIDsOverWebSocket:(NSArray<NSNumber *> *)orderIDs {
+    if (!APFWebSocketAutoSendEnabled || !APFWebSocketOrderSender || !orderIDs.count) return NO;
+    return APFWebSocketOrderSender(orderIDs);
+}
 
 + (void)initialize {
     if (self == [APFMenu class]) {

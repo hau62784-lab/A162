@@ -147,6 +147,14 @@ context.processAssignmentPayload(JSON.stringify(retryResponse), endpoint);
 assert.equal(context.STATE.pendingAssignments['555'], undefined, 'skipped assignment must not be resurrected');
 assert.equal(events.filter((e) => e.type === 'assignment_detected').length, afterSkipPrompt, 'skipped assignment must not prompt repeatedly');
 
+// Pressing the popup close button (skip) after reattach must never surface a PICK failure:
+// the reloaded agent no longer has the old pending assignment in memory.
+const failedBeforeStaleSkip = events.filter((e) => e.type === 'pick_failed').length;
+context.resolveAssignmentAction('4444', 'skip');
+assert.equal(events.filter((e) => e.type === 'pick_failed').length, failedBeforeStaleSkip,
+  'skip on an assignment missing after reattach must not emit pick_failed');
+assert.equal(context.STATE.pendingAssignments['4444'], undefined, 'stale skip must leave pending state clean');
+
 // The user-facing API test now previews real production routes with dummy IDs; it no longer has a bridge-only menu test.
 context.CONFIG.activeMode = 'single';
 context.CONFIG.singleAutoPick = false;
